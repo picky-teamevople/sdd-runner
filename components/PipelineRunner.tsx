@@ -7,7 +7,12 @@ import HistoryList from "@/components/HistoryList";
 import ScaffoldButton from "@/components/ScaffoldButton";
 import { STAGE_ORDER, STAGE_LABELS } from "@/lib/prompts";
 import { parseSSEStream } from "@/lib/sse-client";
-import { getHistory, saveRun, deleteRun } from "@/lib/history";
+import {
+  getHistory,
+  saveRun,
+  deleteRun,
+  updateRunScaffoldPath,
+} from "@/lib/history";
 import type {
   PipelineState,
   RunRecord,
@@ -58,6 +63,7 @@ export default function PipelineRunner() {
   const [viewingRunId, setViewingRunId] = useState<
     PipelineRunnerState["viewingRunId"]
   >(null);
+  const [lastRunId, setLastRunId] = useState<string | null>(null);
 
   useEffect(() => {
     setHistory(getHistory());
@@ -168,8 +174,16 @@ export default function PipelineRunner() {
         ...(failedStage ? { failedStage } : {}),
       };
       setHistory(saveRun(record));
+      setLastRunId(record.id);
       setIsRunning(false);
     }
+  }
+
+  function handleScaffolded(path: string): void {
+    if (!activeRunId) {
+      return;
+    }
+    setHistory(updateRunScaffoldPath(activeRunId, path));
   }
 
   function handleHistorySelect(id: string): void {
@@ -204,6 +218,14 @@ export default function PipelineRunner() {
   const canScaffold = Boolean(
     activeStages.plan.trim() && activeStages.design.trim()
   );
+
+  // 방금 만든 라이브 실행이든, 히스토리에서 다시 연 과거 실행이든 관계없이 그 실행 기록에
+  // 저장된 scaffoldPath를 찾는다 — 새로고침해도 이 값(localStorage 히스토리)은 남아있으므로
+  // "구현용 폴더 생성"/"빌드 시작"이 사라지지 않는다.
+  const activeRunId = viewingRun ? viewingRun.id : lastRunId;
+  const activeScaffoldPath = activeRunId
+    ? history.find((run) => run.id === activeRunId)?.scaffoldPath
+    : undefined;
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[2fr_1fr]">
@@ -263,6 +285,8 @@ export default function PipelineRunner() {
           idea={activeIdea}
           stages={activeStages}
           disabled={!canScaffold}
+          initialScaffoldPath={activeScaffoldPath}
+          onScaffolded={handleScaffolded}
         />
       </div>
 

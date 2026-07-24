@@ -16,6 +16,7 @@ export interface RunRecord {
   timestamp: string; // ISO 8601
   stages: Record<StageName, string>; // 각 단계 완료 텍스트 (미완료/오류 시 "")
   failedStage?: StageName; // 오류로 중단된 경우에만 설정
+  scaffoldPath?: string; // "구현용 폴더 생성"으로 만들어진 프로젝트 경로(있으면)
 }
 
 // --- SSE 프로토콜 (서버 -> 클라이언트) ---

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import BuildRunner from "@/components/BuildRunner";
 import type { StageName } from "@/types/pipeline";
 
@@ -8,15 +8,29 @@ export interface ScaffoldButtonProps {
   idea: string;
   stages: Record<StageName, string>;
   disabled: boolean;
+  initialScaffoldPath?: string;
+  onScaffolded?: (path: string) => void;
 }
 
 type ScaffoldStatus = "idle" | "loading" | "done" | "error";
 
 export default function ScaffoldButton(props: ScaffoldButtonProps) {
-  const { idea, stages, disabled } = props;
+  const { idea, stages, disabled, initialScaffoldPath, onScaffolded } = props;
   const [status, setStatus] = useState<ScaffoldStatus>("idle");
   const [resultPath, setResultPath] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // 지금 보고 있는 실행(라이브든 히스토리든)이 바뀌거나, 페이지가 새로고침되어 히스토리에서
+  // 다시 읽어온 경우에도, 이미 만들어둔 프로젝트 폴더 경로가 있으면 그대로 복원한다.
+  useEffect(() => {
+    if (initialScaffoldPath) {
+      setResultPath(initialScaffoldPath);
+      setStatus("done");
+    } else {
+      setResultPath(null);
+      setStatus("idle");
+    }
+  }, [initialScaffoldPath]);
 
   async function handleClick(): Promise<void> {
     setStatus("loading");
@@ -36,6 +50,7 @@ export default function ScaffoldButton(props: ScaffoldButtonProps) {
 
       setResultPath(data.path);
       setStatus("done");
+      onScaffolded?.(data.path);
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : "폴더 생성에 실패했습니다."
