@@ -53,6 +53,7 @@ lib/
 ├── claude-cli.ts                # Claude Code CLI subprocess 실행 + stream-json 파싱
 ├── save-run.ts                  # 서버 디스크(runs/) 자동 백업 (성공/실패 무관)
 ├── scaffold-project.ts          # Plan/Design → claudedocs/ 갖춘 구현용 프로젝트 폴더 생성
+├── run-naming.ts                 # runs/, projects/ 공용 폴더명 생성 ([YYYYMMDD 요약]-랜덤8자)
 ├── sse-server.ts                # 서버측 SSE 이벤트 인코딩 유틸
 ├── sse-client.ts                # 클라이언트측 SSE 스트림 파서
 ├── history.ts                   # localStorage 기반 히스토리 CRUD
@@ -196,7 +197,7 @@ export interface SaveRunParams {
 
 export function saveRunToDisk(params: SaveRunParams): Promise<string>; // 생성된 runDir 절대경로 반환
 ```
-`route.ts`의 `buildStageStream`은 `try { ...4단계 순회... } finally { await saveRunToDisk(...); controller.close(); }` 구조로, 정상 완료든 특정 단계에서 `stage-error`로 중단됐든 **그 시점까지의 산출물을 항상 디스크에 남긴다**. 저장 경로: `runs/<ISO타임스탬프(콜론을 하이픈으로 치환)>-<아이디어 슬러그(최대 40자)>-<랜덤8자>/{plan,design,build,review}.md` + 메타데이터 `run.json`(랜덤 suffix는 동일 밀리초/동일 아이디어로 실행이 겹칠 때 디렉터리 충돌·데이터 뒤섞임을 방지)(`idea`, `timestamp`, `failedStage`, 단계별 글자 수). 디스크 쓰기 실패는 자체 try/catch로 흡수하여 SSE 응답 자체에는 영향을 주지 않는다(부가 기능이므로 베스트 에포트). `runs/`는 소스가 아닌 생성 데이터이므로 `.gitignore`에 포함되어 커밋되지 않는다.
+`route.ts`의 `buildStageStream`은 `try { ...4단계 순회... } finally { await saveRunToDisk(...); controller.close(); }` 구조로, 정상 완료든 특정 단계에서 `stage-error`로 중단됐든 **그 시점까지의 산출물을 항상 디스크에 남긴다**. 저장 경로: `runs/[YYYYMMDD 아이디어 요약(최대 30자)]-<랜덤8자>/{plan,design,build,review}.md` + 메타데이터 `run.json`(`idea`, `timestamp`, `failedStage`, 단계별 글자 수). 폴더명은 `lib/run-naming.ts`의 `buildRunFolderName()`으로 생성하며(`lib/scaffold-project.ts`와 공유), 대괄호 안(날짜+요약)은 사람이 목록에서 바로 알아보기 위함이고 뒤의 랜덤 8자는 같은 날 같은 아이디어로 여러 번 실행해도 디렉터리가 겹치지 않게 하는 구분자다. 디스크 쓰기 실패는 자체 try/catch로 흡수하여 SSE 응답 자체에는 영향을 주지 않는다(부가 기능이므로 베스트 에포트). `runs/`는 소스가 아닌 생성 데이터이므로 `.gitignore`에 포함되어 커밋되지 않는다.
 
 **클라이언트 파일**: `components/PipelineRunner.tsx`
 
@@ -372,7 +373,7 @@ export interface ScaffoldProjectParams {
 
 export function scaffoldProjectFromRun(params: ScaffoldProjectParams): Promise<string>; // 생성된 프로젝트 절대경로 반환
 ```
-동작: `projects/<ISO타임스탬프>-<아이디어 슬러그(최대 40자)>-<랜덤8자>/` 아래에 `claudedocs/PRD.md`(=plan), `claudedocs/TECH_SPEC.md`(=design), 있으면 `claudedocs/BUILD_NOTES.md`(=build)/`claudedocs/REVIEW_NOTES.md`(=review), 빈 `src/`를 생성하고, 이 프로젝트 루트의 `.claude/`(agents/commands/skills)를 그대로 복사한다 — 그래야 사용자가 그 폴더에서 Claude Code를 열었을 때 `/sdd-build` 등 커스텀 슬래시 커맨드가 바로 인식된다. `runs/`와 동일하게 타임스탬프+슬러그+랜덤suffix로 충돌을 방지하며, `projects/`는 생성 데이터이므로 `.gitignore`에 포함된다.
+동작: `projects/[YYYYMMDD 아이디어 요약(최대 30자)]-<랜덤8자>/`(폴더명은 `lib/run-naming.ts`의 `buildRunFolderName()`을 `save-run.ts`와 공유) 아래에 `claudedocs/PRD.md`(=plan), `claudedocs/TECH_SPEC.md`(=design), 있으면 `claudedocs/BUILD_NOTES.md`(=build)/`claudedocs/REVIEW_NOTES.md`(=review), 빈 `src/`를 생성하고, 이 프로젝트 루트의 `.claude/`(agents/commands/skills)를 그대로 복사한다 — 그래야 사용자가 그 폴더에서 Claude Code를 열었을 때 `/sdd-build` 등 커스텀 슬래시 커맨드가 바로 인식된다. `projects/`는 생성 데이터이므로 `.gitignore`에 포함된다.
 
 **파일**: `app/api/scaffold/route.ts`
 ```typescript
@@ -420,7 +421,7 @@ export default function ScaffoldButton(props: ScaffoldButtonProps): JSX.Element;
 | 기능 1: 자연어 입력 기반 실시간 파이프라인 실행 | `POST /api/pipeline`의 순차 SSE 스트리밍 + `PipelineRunner.startRun`의 이벤트 소비/상태 갱신 | `app/api/pipeline/route.ts`, `components/PipelineRunner.tsx`, `components/IdeaInputForm.tsx`, `lib/sse-client.ts`, `lib/sse-server.ts`, `lib/prompts.ts` | 아이디어 입력 후 실행 시 4개 `StageCard`가 idle→running→done 순으로 좌→우 순차 전환되고, running 중 텍스트가 점진적으로 늘어나는지 확인. 빈 입력 제출 시 안내 메시지 확인. 실행 중 재클릭 시 아무 일도 일어나지 않는지(버튼 disabled) 확인 |
 | 기능 2: 단계별 산출물 확인 및 복사/다운로드 | `StageCard`의 상태별 조건부 렌더링 + `copyToClipboard`/`downloadMarkdown` | `components/StageCard.tsx`, `lib/clipboard.ts`, `lib/download.ts` | done 상태에서만 복사/다운로드 버튼 활성화되는지, 복사 클릭 시 클립보드 값과 화면 텍스트가 일치하는지, 다운로드 파일명에 stage명이 포함되는지, 오류/빈 텍스트 단계에서 "산출물 없음" + 버튼 비활성화 확인 |
 | 기능 3: 세션 내 실행 히스토리 조회 | `saveRun`/`getHistory`/`deleteRun`(localStorage) + `HistoryList` | `lib/history.ts`, `components/HistoryList.tsx`, `components/PipelineRunner.tsx` | 실행 완료 직후 히스토리에 1건 추가되는지, 3회 연속 실행 후 3건 누적되는지, 항목 클릭 시 해당 실행의 4단계 텍스트가 그대로 재표시되는지, 삭제 시 해당 항목만 사라지고 나머지/진행중 실행에 영향 없는지, 초기 상태에서 빈 상태 안내 확인 |
-| 기능 3 부가: 서버 디스크 자동 백업 | `saveRunToDisk`(`finally` 블록에서 항상 호출) | `lib/save-run.ts`, `app/api/pipeline/route.ts` | 실행 후 `runs/<타임스탬프>-<슬러그>-<랜덤>/` 아래 4개 `.md` + `run.json`이 생성되는지, 중간 단계에서 오류 발생 시에도 그 시점까지의 산출물이 저장되고 `run.json.failedStage`에 실패 단계가 기록되는지 확인 |
+| 기능 3 부가: 서버 디스크 자동 백업 | `saveRunToDisk`(`finally` 블록에서 항상 호출) | `lib/save-run.ts`, `lib/run-naming.ts`, `app/api/pipeline/route.ts` | 실행 후 `runs/[YYYYMMDD 요약]-<랜덤>/` 아래 4개 `.md` + `run.json`이 생성되는지, 중간 단계에서 오류 발생 시에도 그 시점까지의 산출물이 저장되고 `run.json.failedStage`에 실패 단계가 기록되는지 확인 |
 | 기능 4: 실제 구현으로 이어가기 | `scaffoldProjectFromRun` + `POST /api/scaffold` + `ScaffoldButton` | `lib/scaffold-project.ts`, `app/api/scaffold/route.ts`, `components/ScaffoldButton.tsx` | 버튼 클릭 시 `projects/` 아래 `claudedocs/PRD.md`(=plan)/`TECH_SPEC.md`(=design)/`src/`/`.claude/`를 갖춘 폴더가 생성되고 경로+안내 문구가 표시되는지, plan/design 중 하나라도 없으면 버튼이 비활성 상태인지 확인 |
 
 ---

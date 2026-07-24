@@ -1,22 +1,10 @@
 import { mkdir, writeFile, cp } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { buildRunFolderName } from "@/lib/run-naming";
 import type { StageName } from "@/types/pipeline";
 
 const PROJECTS_DIR = path.join(process.cwd(), "projects");
 const CLAUDE_CONFIG_SOURCE = path.join(process.cwd(), ".claude");
-
-function slugify(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9가-힣]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function timestampForPath(isoTimestamp: string): string {
-  return isoTimestamp.replace(/:/g, "-");
-}
 
 export interface ScaffoldProjectParams {
   idea: string;
@@ -33,9 +21,7 @@ export async function scaffoldProjectFromRun(
 ): Promise<string> {
   const { idea, stages } = params;
   const timestamp = new Date().toISOString();
-  const dirName = `${timestampForPath(timestamp)}-${
-    slugify(idea).slice(0, 40) || "project"
-  }-${randomUUID().slice(0, 8)}`;
+  const dirName = buildRunFolderName(timestamp, idea);
   const projectDir = path.join(PROJECTS_DIR, dirName);
   const claudedocsDir = path.join(projectDir, "claudedocs");
 
