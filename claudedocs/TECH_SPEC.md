@@ -6,7 +6,7 @@
 
 PRD의 핵심 요구사항은 "자연어 한 줄 입력 → Plan/Design/Build/Review 4단계가 실시간 스트리밍으로 순차 진행 → 완료된 산출물 복사/다운로드 → 세션 히스토리 조회"이다.
 
-서버는 사용자 데이터를 영구 저장하지 않는다는 PRD 제약(4장)에 따라, 서버 측은 LLM 호출을 실시간 스트림으로 클라이언트에 중계하는 **stateless passthrough**로만 동작하고, 히스토리 등 모든 영속 상태는 브라우저 `localStorage`에만 존재한다.
+서버는 사용자 데이터베이스(DB)를 두지 않는다는 PRD 제약(4장)에 따라, 서버 측은 LLM 호출을 실시간 스트림으로 클라이언트에 중계하면서 각 실행 결과를 `runs/` 디렉터리에 파일로도 자동 백업하는 **경량 stateless 서버**로 동작한다(DB/세션 상태는 없음). 브라우저 쪽 히스토리는 `localStorage`에만 존재하며, 서버 쪽 파일 백업(`lib/save-run.ts`)과는 독립적인 별개의 저장소다.
 
 > **아키텍처 변경 (v2)**: 최초 설계는 Vercel AI Gateway API 키로 LLM을 직접 호출했으나, PRD 4장의 결정에 따라 **로컬에 로그인된 Claude Code CLI(OAuth/구독 세션)를 서버가 subprocess로 실행**하는 방식으로 전환했다. API 키/카드 등록 없이 이 컴퓨터의 Claude 구독 인증을 그대로 재사용하는 대신, 이 방식은 로컬 실행 전용이며 클라우드(Vercel 등)에 배포하면 그 서버에는 CLI 로그인 정보가 없어 동작하지 않는다.
 
@@ -48,6 +48,7 @@ components/
 lib/
 ├── prompts.ts                   # 단계별 시스템/유저 프롬프트 생성 + 단계 순서/라벨 상수
 ├── claude-cli.ts                # Claude Code CLI subprocess 실행 + stream-json 파싱
+├── save-run.ts                  # 서버 디스크(runs/) 자동 백업 (성공/실패 무관)
 ├── sse-server.ts                # 서버측 SSE 이벤트 인코딩 유틸
 ├── sse-client.ts                # 클라이언트측 SSE 스트림 파서
 ├── history.ts                   # localStorage 기반 히스토리 CRUD
@@ -179,6 +180,19 @@ export function runClaudeStage(options: RunClaudeStageOptions): Promise<RunClaud
 ```typescript
 export function encodeSSE(event: SSEEvent): string; // "data: {json}\n\n" 형태로 직렬화
 ```
+
+**보조 함수** (`lib/save-run.ts`):
+```typescript
+export interface SaveRunParams {
+  idea: string;
+  timestamp: string;                     // ISO 8601
+  stages: Record<StageName, string>;      // 중단된 경우 미완료 단계는 ""
+  failedStage?: StageName;
+}
+
+export function saveRunToDisk(params: SaveRunParams): Promise<string>; // 생성된 runDir 절대경로 반환
+```
+`route.ts`의 `buildStageStream`은 `try { ...4단계 순회... } finally { await saveRunToDisk(...); controller.close(); }` 구조로, 정상 완료든 특정 단계에서 `stage-error`로 중단됐든 **그 시점까지의 산출물을 항상 디스크에 남긴다**. 저장 경로: `runs/<ISO타임스탬프(콜론을 하이픈으로 치환)>-<아이디어 슬러그(최대 40자)>-<랜덤8자>/{plan,design,build,review}.md` + 메타데이터 `run.json`(랜덤 suffix는 동일 밀리초/동일 아이디어로 실행이 겹칠 때 디렉터리 충돌·데이터 뒤섞임을 방지)(`idea`, `timestamp`, `failedStage`, 단계별 글자 수). 디스크 쓰기 실패는 자체 try/catch로 흡수하여 SSE 응답 자체에는 영향을 주지 않는다(부가 기능이므로 베스트 에포트). `runs/`는 소스가 아닌 생성 데이터이므로 `.gitignore`에 포함되어 커밋되지 않는다.
 
 **클라이언트 파일**: `components/PipelineRunner.tsx`
 
@@ -357,12 +371,13 @@ function handleReturnToLive(): void;
 | 기능 1: 자연어 입력 기반 실시간 파이프라인 실행 | `POST /api/pipeline`의 순차 SSE 스트리밍 + `PipelineRunner.startRun`의 이벤트 소비/상태 갱신 | `app/api/pipeline/route.ts`, `components/PipelineRunner.tsx`, `components/IdeaInputForm.tsx`, `lib/sse-client.ts`, `lib/sse-server.ts`, `lib/prompts.ts` | 아이디어 입력 후 실행 시 4개 `StageCard`가 idle→running→done 순으로 좌→우 순차 전환되고, running 중 텍스트가 점진적으로 늘어나는지 확인. 빈 입력 제출 시 안내 메시지 확인. 실행 중 재클릭 시 아무 일도 일어나지 않는지(버튼 disabled) 확인 |
 | 기능 2: 단계별 산출물 확인 및 복사/다운로드 | `StageCard`의 상태별 조건부 렌더링 + `copyToClipboard`/`downloadMarkdown` | `components/StageCard.tsx`, `lib/clipboard.ts`, `lib/download.ts` | done 상태에서만 복사/다운로드 버튼 활성화되는지, 복사 클릭 시 클립보드 값과 화면 텍스트가 일치하는지, 다운로드 파일명에 stage명이 포함되는지, 오류/빈 텍스트 단계에서 "산출물 없음" + 버튼 비활성화 확인 |
 | 기능 3: 세션 내 실행 히스토리 조회 | `saveRun`/`getHistory`/`deleteRun`(localStorage) + `HistoryList` | `lib/history.ts`, `components/HistoryList.tsx`, `components/PipelineRunner.tsx` | 실행 완료 직후 히스토리에 1건 추가되는지, 3회 연속 실행 후 3건 누적되는지, 항목 클릭 시 해당 실행의 4단계 텍스트가 그대로 재표시되는지, 삭제 시 해당 항목만 사라지고 나머지/진행중 실행에 영향 없는지, 초기 상태에서 빈 상태 안내 확인 |
+| 기능 3 부가: 서버 디스크 자동 백업 | `saveRunToDisk`(`finally` 블록에서 항상 호출) | `lib/save-run.ts`, `app/api/pipeline/route.ts` | 실행 후 `runs/<타임스탬프>-<슬러그>/` 아래 4개 `.md` + `run.json`이 생성되는지, 중간 단계에서 오류 발생 시에도 그 시점까지의 산출물이 저장되고 `run.json.failedStage`에 실패 단계가 기록되는지 확인 |
 
 ---
 
 ## 7. 비기능 요구사항 반영
 
 - **성능(체감 지연)**: Claude Code CLI subprocess의 stdout stream-json을 파싱해 `text_delta`를 받는 즉시 `stage-chunk`를 emit하므로 Plan 단계 첫 텍스트가 도착하는 대로 화면에 반영됨. Route Handler는 `runtime = "nodejs"`의 스트리밍 Response를 사용해 전체 완료를 기다리지 않음. 단, `--safe-mode`로도 CLI 자체의 세션 초기화(수 초) 오버헤드가 매 단계마다 발생하므로 Vercel AI Gateway 직접 호출 대비 첫 토큰 지연은 다소 늘어날 수 있다.
-- **보안**: 로그인/개인정보 수집 없음. `RunRecord`는 브라우저 `localStorage`에만 저장되고 서버로 전송되지 않음. 서버는 매 요청마다 idea/컨텍스트만 받아 로컬 Claude Code CLI에 전달하고 응답을 스트리밍할 뿐 어떤 것도 저장하지 않음(stateless passthrough). API 키를 코드/환경변수에 두지 않아도 되므로 키 유출 위험이 없다.
+- **보안**: 로그인/개인정보 수집 없음. `RunRecord`(브라우저 히스토리)는 `localStorage`에만 저장되고 별도 서버로 전송되지 않음. 서버는 매 요청마다 idea/컨텍스트를 로컬 Claude Code CLI에 전달하고 응답을 스트리밍하며, 그 결과를 `runs/`에 파일로도 백업한다(§4 기능3 부가 참조) — 사용자 DB/세션 상태는 없지만 실행 결과 파일은 로컬 디스크에 남는다는 점에 유의. API 키를 코드/환경변수에 두지 않아도 되므로 키 유출 위험이 없다.
 - **실행 환경 제약**: 이 앱은 `claude` CLI가 설치되고 OAuth 로그인된 로컬 컴퓨터에서 `npm run dev`/`npm start`로 직접 실행하는 것을 전제로 한다. Vercel 등 클라우드에 배포하면 그 서버 프로세스에는 로그인 세션이 없어 모든 단계가 실패한다(배포는 이번 MVP 범위 밖).
 - **접근성/레이아웃**: `app/page.tsx`에서 Tailwind grid(`grid-cols-1 lg:grid-cols-[2fr_1fr]` 등)로 좌측 파이프라인 영역과 우측 히스토리 패널을 분리, 각 `StageCard` 내부 텍스트 영역은 `overflow-y-auto max-h-*`로 개별 스크롤 가능하게 하여 스트리밍 중에도 이전 내용 확인 가능하도록 구현.

@@ -8,6 +8,9 @@
 # production
 /build
 
+# 파이프라인 실행 결과 자동 저장 (lib/save-run.ts) - 생성되는 실행 데이터라 커밋 대상 아님
+/runs
+
 # env
 .env
 .env.local
