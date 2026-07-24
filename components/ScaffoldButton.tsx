@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import BuildRunner from "@/components/BuildRunner";
 import type { StageName } from "@/types/pipeline";
 
 export interface ScaffoldButtonProps {
@@ -52,8 +53,9 @@ export default function ScaffoldButton(props: ScaffoldButtonProps) {
           </h3>
           <p className="text-xs text-gray-500">
             Plan/Design 산출물로 claudedocs/PRD.md + TECH_SPEC.md를 갖춘 프로젝트
-            폴더를 만듭니다. 실제 코드 구현은 그 폴더를 열고 Claude Code에서
-            직접 /sdd-build를 실행해 승인하며 진행하세요.
+            폴더를 만듭니다. 폴더가 만들어지면 아래에서 자동 빌드를 시작하거나,
+            그 폴더를 직접 열고 Claude Code에서 /sdd-build를 실행해 승인하며
+            진행할 수도 있습니다.
           </p>
         </div>
         <button
@@ -74,6 +76,10 @@ export default function ScaffoldButton(props: ScaffoldButtonProps) {
       ) : null}
       {status === "error" && errorMessage ? (
         <p className="text-xs text-red-600">오류: {errorMessage}</p>
+      ) : null}
+
+      {status === "done" && resultPath ? (
+        <BuildRunner projectPath={resultPath} />
       ) : null}
     </div>
   );

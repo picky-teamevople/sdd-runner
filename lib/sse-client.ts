@@ -1,8 +1,6 @@
-import type { SSEEvent } from "@/types/pipeline";
-
-export async function parseSSEStream(
+export async function parseSSEStream<T>(
   body: ReadableStream<Uint8Array>,
-  onEvent: (event: SSEEvent) => void
+  onEvent: (event: T) => void
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -28,7 +26,7 @@ export async function parseSSEStream(
       if (dataLine) {
         const jsonText = dataLine.slice("data: ".length);
         try {
-          const event = JSON.parse(jsonText) as SSEEvent;
+          const event = JSON.parse(jsonText) as T;
           onEvent(event);
         } catch {
           // 잘못된 형식의 이벤트는 무시한다.

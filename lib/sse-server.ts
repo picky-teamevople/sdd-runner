@@ -1,5 +1,3 @@
-import type { SSEEvent } from "@/types/pipeline";
-
-export function encodeSSE(event: SSEEvent): string {
+export function encodeSSE<T>(event: T): string {
   return `data: ${JSON.stringify(event)}\n\n`;
 }

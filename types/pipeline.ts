@@ -32,3 +32,13 @@ export interface SSEEvent {
   fullText?: string; // type === "stage-done"
   message?: string; // type === "stage-error"
 }
+
+// --- 빌드(구현) 실행 이벤트 프로토콜 (서버 -> 클라이언트) ---
+// 도구(Write/Edit/Bash 등) 사용을 사람이 읽을 수 있는 로그 줄로 변환해 전달한다.
+export type BuildEventType = "build-start" | "build-log" | "build-done" | "build-error";
+
+export interface BuildEvent {
+  type: BuildEventType;
+  message?: string; // type === "build-log" | "build-error"
+  summary?: string; // type === "build-done"
+}

@@ -38,24 +38,27 @@ app/
 └── api/
     ├── pipeline/
     │   └── route.ts            # POST 핸들러 - 4단계 SSE 스트리밍
-    └── scaffold/
-        └── route.ts            # POST 핸들러 - Plan/Design 산출물로 구현용 프로젝트 폴더 생성
+    ├── scaffold/
+    │   └── route.ts            # POST 핸들러 - Plan/Design 산출물로 구현용 프로젝트 폴더 생성
+    └── build/
+        └── route.ts            # POST 핸들러 - 구현용 폴더에서 자동 빌드(도구+Bash) 실행, SSE 로그
 
 components/
 ├── PipelineRunner.tsx           # 최상위 클라이언트 컴포넌트 (오케스트레이션)
 ├── IdeaInputForm.tsx            # 아이디어 입력 + 유효성 검사 + 제출
 ├── StageCard.tsx                # 단계별 상태/텍스트/복사/다운로드 UI
 ├── HistoryList.tsx              # 히스토리 목록 + 선택 + 삭제
-└── ScaffoldButton.tsx           # "구현용 폴더 생성" 버튼 + 결과 경로/안내 표시
+├── ScaffoldButton.tsx           # "구현용 폴더 생성" 버튼 + 결과 경로/안내 표시
+└── BuildRunner.tsx              # "빌드 시작" 버튼(확인창) + 실시간 로그 + 완료 요약
 
 lib/
-├── prompts.ts                   # 단계별 시스템/유저 프롬프트 생성 + 단계 순서/라벨 상수
-├── claude-cli.ts                # Claude Code CLI subprocess 실행 + stream-json 파싱
+├── prompts.ts                   # 단계별 시스템/유저 프롬프트 생성 + 단계 순서/라벨 상수 + 구현용 프롬프트
+├── claude-cli.ts                # Claude Code CLI subprocess 실행 + stream-json 파싱 (텍스트 전용/도구 전체 두 모드)
 ├── save-run.ts                  # 서버 디스크(runs/) 자동 백업 (성공/실패 무관)
 ├── scaffold-project.ts          # Plan/Design → claudedocs/ 갖춘 구현용 프로젝트 폴더 생성
 ├── run-naming.ts                 # runs/, projects/ 공용 폴더명 생성 ([YYYYMMDD 요약]-랜덤8자)
-├── sse-server.ts                # 서버측 SSE 이벤트 인코딩 유틸
-├── sse-client.ts                # 클라이언트측 SSE 스트림 파서
+├── sse-server.ts                # 서버측 SSE 이벤트 인코딩 유틸(제네릭)
+├── sse-client.ts                # 클라이언트측 SSE 스트림 파서(제네릭, SSEEvent/BuildEvent 공용)
 ├── history.ts                   # localStorage 기반 히스토리 CRUD
 ├── clipboard.ts                 # 클립보드 복사 유틸
 └── download.ts                  # .md 파일 다운로드 유틸
@@ -104,6 +107,15 @@ export interface SSEEvent {
   textDelta?: string;  // type === "stage-chunk"
   fullText?: string;   // type === "stage-done"
   message?: string;    // type === "stage-error"
+}
+
+// --- 빌드(구현) 실행 이벤트 프로토콜 (서버 -> 클라이언트) ---
+export type BuildEventType = "build-start" | "build-log" | "build-done" | "build-error";
+
+export interface BuildEvent {
+  type: BuildEventType;
+  message?: string; // type === "build-log" | "build-error"
+  summary?: string; // type === "build-done"
 }
 ```
 
@@ -403,12 +415,61 @@ export default function ScaffoldButton(props: ScaffoldButtonProps): JSX.Element;
 
 ---
 
+### 기능 5: 빌드 시작 (1회 승인 후 자동 구현) → 구현 명세
+
+> 사용자 요청: "실제 구현으로 이어가기"만으로는 여전히 사람이 별도 터미널에서 매 파일/명령을 승인해야 하는데, 신뢰할 수 있는 경우엔 한 번의 확인만으로 파일 생성부터 명령 실행(패키지 설치 등)까지 자동으로 끝까지 진행되길 원한다는 요청에 따라 추가. **기능 4(반자동)와 달리 이 기능은 사람의 매 단계 승인을 건너뛴다** — 그래서 버튼 클릭 자체를 "1회 승인"으로 취급하고, 클릭 직후 위험을 고지하는 `window.confirm()`을 한 번 더 거친다.
+
+**파일**: `lib/claude-cli.ts`의 `runClaudeBuild`
+```typescript
+export interface RunClaudeBuildOptions {
+  prompt: string;
+  systemPrompt: string;
+  model: string;
+  cwd: string; // 반드시 scaffoldProjectFromRun이 만든 프로젝트 폴더
+  onLog: (message: string) => void; // 사람이 읽을 수 있는 진행 로그 한 줄씩
+}
+export interface RunClaudeBuildResult { summary: string; }
+
+export function runClaudeBuild(options: RunClaudeBuildOptions): Promise<RunClaudeBuildResult>;
+```
+`runClaudeStage`(텍스트 전용, `--tools ""`)와 달리 도구를 기본값(Write/Edit/Read/Bash 등 전체)으로 켜고 `--permission-mode bypassPermissions`로 실행한다. stream-json에서 매 `content_block_delta`를 다 relay하지 않고, **완성된 블록 단위로 오는 집계 이벤트**(`type:"assistant"`의 `message.content[]`, `type:"user"`의 tool_result)만 골라 사람이 읽는 한 줄 로그로 변환한다(`describeToolUse`/`describeToolResult`) — 이렇게 하면 부분 JSON(`input_json_delta`)을 직접 조립할 필요가 없다. `thinking` 블록은 무시한다. 마지막 `type:"result"`의 `result`를 최종 요약으로 반환한다.
+
+**파일**: `app/api/build/route.ts`
+```typescript
+export async function POST(request: Request): Promise<Response>;
+// { projectPath: string } 파싱. 안전장치 두 가지를 모두 통과해야 실행:
+// 1) path.resolve(projectPath)가 projects/ 디렉터리 내부여야 함(경로 탈출 차단)
+// 2) 그 경로에 claudedocs/PRD.md + TECH_SPEC.md가 실제로 존재해야 함(scaffold로 만든 폴더인지 확인)
+// 통과하면 buildImplementationPrompt()/buildImplementationSystemPrompt()(lib/prompts.ts)로
+// runClaudeBuild를 호출하고 SSE(BuildEvent)로 build-start → build-log* → build-done|build-error 전송
+```
+
+**파일**: `components/BuildRunner.tsx`
+```typescript
+export interface BuildRunnerProps { projectPath: string; }
+export default function BuildRunner(props: BuildRunnerProps): JSX.Element;
+// 버튼 클릭 -> window.confirm(위험 고지 문구) -> 취소 시 아무 것도 안 함 -> 확인 시 POST
+// /api/build 호출, parseSSEStream<BuildEvent>로 build-log를 검은 배경 모노스페이스 로그
+// 패널에 한 줄씩 append, build-done/build-error에서 최종 요약/오류 표시
+```
+`ScaffoldButton.tsx`는 `status === "done"`이 되면(=폴더 생성 성공) `<BuildRunner projectPath={resultPath} />`를 함께 렌더링한다.
+
+**수용 기준 매핑**:
+| PRD 수용 기준 | 구현 방법 |
+|--------------|----------|
+| "빌드 시작" 클릭 시 위험 고지 확인창이 먼저 뜨고, 확인해야만 실행됨 | `BuildRunner.handleStart`가 `window.confirm(CONFIRM_MESSAGE)`가 `false`면 즉시 반환, fetch 자체를 호출하지 않음 |
+| 실제 파일 생성/수정·명령 실행 과정이 실시간 로그로 표시됨 | `runClaudeBuild`의 `onLog` → SSE `build-log` → `BuildRunner`가 로그 배열에 append하며 즉시 리렌더 |
+| 완료 시 무엇을 만들었는지 요약 표시 | `build-done.summary`(CLI의 `result.result`)를 초록 배경 박스에 표시 |
+
+---
+
 ## 5. API 명세
 
 | Method | Endpoint | 설명 | Request Body | Response |
 |--------|----------|------|--------------|----------|
 | POST | `/api/pipeline` | 아이디어를 받아 Plan→Design→Build→Review를 순차 실행하며 SSE로 스트리밍 | `{ "idea": string }` | `Content-Type: text/event-stream`, body는 `SSEEvent`를 `data: {json}\n\n` 형태로 연속 전송. 이벤트 순서: `stage-start(plan)` → `stage-chunk(plan)`* → `stage-done(plan)` → `stage-start(design)` → ... → `stage-done(review)`. 오류 시 해당 지점에서 `stage-error`를 마지막으로 전송 후 스트림 종료 |
 | POST | `/api/scaffold` | Plan/Design(+선택적으로 Build/Review) 산출물로 구현용 프로젝트 폴더를 생성 | `{ "idea": string, "stages": { "plan": string, "design": string, "build"?: string, "review"?: string } }` | `200 { "path": string }` 또는 `400/500 { "error": string }` |
+| POST | `/api/build` | 구현용 프로젝트 폴더에서 도구(Bash 포함)를 켠 Claude Code를 승인 없이 실행해 실제 코드를 구현, 진행 로그를 SSE로 스트리밍 | `{ "projectPath": string }`(`projects/` 하위 + claudedocs/PRD.md·TECH_SPEC.md 존재 필수) | `Content-Type: text/event-stream`, `BuildEvent`를 `data: {json}\n\n`로 연속 전송(`build-start` → `build-log`* → `build-done`｜`build-error`). 경로 검증 실패 시 스트림 대신 `400 { "error": string }` |
 
 요청 본문의 `idea`가 빈 문자열/공백뿐이면 스트림을 열지 않고 `400 { "error": "idea is required" }`를 즉시 반환한다(클라이언트는 이 케이스를 실제로는 프론트 단에서 선차단하므로 방어적 코드로만 존재).
 
@@ -423,6 +484,7 @@ export default function ScaffoldButton(props: ScaffoldButtonProps): JSX.Element;
 | 기능 3: 세션 내 실행 히스토리 조회 | `saveRun`/`getHistory`/`deleteRun`(localStorage) + `HistoryList` | `lib/history.ts`, `components/HistoryList.tsx`, `components/PipelineRunner.tsx` | 실행 완료 직후 히스토리에 1건 추가되는지, 3회 연속 실행 후 3건 누적되는지, 항목 클릭 시 해당 실행의 4단계 텍스트가 그대로 재표시되는지, 삭제 시 해당 항목만 사라지고 나머지/진행중 실행에 영향 없는지, 초기 상태에서 빈 상태 안내 확인 |
 | 기능 3 부가: 서버 디스크 자동 백업 | `saveRunToDisk`(`finally` 블록에서 항상 호출) | `lib/save-run.ts`, `lib/run-naming.ts`, `app/api/pipeline/route.ts` | 실행 후 `runs/[YYYYMMDD 요약]-<랜덤>/` 아래 4개 `.md` + `run.json`이 생성되는지, 중간 단계에서 오류 발생 시에도 그 시점까지의 산출물이 저장되고 `run.json.failedStage`에 실패 단계가 기록되는지 확인 |
 | 기능 4: 실제 구현으로 이어가기 | `scaffoldProjectFromRun` + `POST /api/scaffold` + `ScaffoldButton` | `lib/scaffold-project.ts`, `app/api/scaffold/route.ts`, `components/ScaffoldButton.tsx` | 버튼 클릭 시 `projects/` 아래 `claudedocs/PRD.md`(=plan)/`TECH_SPEC.md`(=design)/`src/`/`.claude/`를 갖춘 폴더가 생성되고 경로+안내 문구가 표시되는지, plan/design 중 하나라도 없으면 버튼이 비활성 상태인지 확인 |
+| 기능 5: 빌드 시작(1회 승인 자동 구현) | `runClaudeBuild` + `POST /api/build` + `BuildRunner` | `lib/claude-cli.ts`, `app/api/build/route.ts`, `components/BuildRunner.tsx` | 확인창 취소 시 요청 자체가 안 나가는지, 확인 시 실제 파일 생성/명령 실행 로그가 실시간으로 쌓이고 완료 요약이 표시되는지(실측: 트리비얼 스펙으로 `src/hello.txt` 자동 생성 확인됨), `projects/` 밖 경로나 `claudedocs/` 없는 경로를 주면 400으로 즉시 거부되는지 확인 |
 
 ---
 
@@ -431,4 +493,5 @@ export default function ScaffoldButton(props: ScaffoldButtonProps): JSX.Element;
 - **성능(체감 지연)**: Claude Code CLI subprocess의 stdout stream-json을 파싱해 `text_delta`를 받는 즉시 `stage-chunk`를 emit하므로 Plan 단계 첫 텍스트가 도착하는 대로 화면에 반영됨. Route Handler는 `runtime = "nodejs"`의 스트리밍 Response를 사용해 전체 완료를 기다리지 않음. 단, `--safe-mode`로도 CLI 자체의 세션 초기화(수 초) 오버헤드가 매 단계마다 발생하므로 Vercel AI Gateway 직접 호출 대비 첫 토큰 지연은 다소 늘어날 수 있다.
 - **보안**: 로그인/개인정보 수집 없음. `RunRecord`(브라우저 히스토리)는 `localStorage`에만 저장되고 별도 서버로 전송되지 않음. 서버는 매 요청마다 idea/컨텍스트를 로컬 Claude Code CLI에 전달하고 응답을 스트리밍하며, 그 결과를 `runs/`에 파일로도 백업한다(§4 기능3 부가 참조) — 사용자 DB/세션 상태는 없지만 실행 결과 파일은 로컬 디스크에 남는다는 점에 유의. API 키를 코드/환경변수에 두지 않아도 되므로 키 유출 위험이 없다.
 - **실행 환경 제약**: 이 앱은 `claude` CLI가 설치되고 OAuth 로그인된 로컬 컴퓨터에서 `npm run dev`/`npm start`로 직접 실행하는 것을 전제로 한다. Vercel 등 클라우드에 배포하면 그 서버 프로세스에는 로그인 세션이 없어 모든 단계가 실패한다(배포는 이번 MVP 범위 밖).
+- **자동 빌드(§4 기능5)의 위험과 완화**: `/api/build`는 `--permission-mode bypassPermissions`로 Bash를 포함한 모든 기본 도구를 사람 승인 없이 실행하므로, 잘못되거나 악의적인 스펙이 있으면 이 컴퓨터에서 임의 명령이 실행될 수 있다. 이를 완화하기 위해 (1) `projectPath`가 `projects/` 디렉터리 내부인지 `path.resolve` 비교로 검증, (2) 그 폴더에 실제로 `claudedocs/PRD.md`+`TECH_SPEC.md`가 있는지(=이 도구가 scaffold로 만든 폴더인지) 확인, (3) 클라이언트에서 실행 직전 `window.confirm()`으로 위험을 다시 고지하는 3중 장치를 둔다. 그럼에도 Bash 자체가 샌드박스로 격리되지는 않으므로(진짜 격리는 컨테이너/VM 수준 조치가 필요, 이번 MVP 범위 밖), 신뢰할 수 있는 스펙에서만 사용해야 한다는 점을 UI 문구로 안내한다.
 - **접근성/레이아웃**: `app/page.tsx`에서 Tailwind grid(`grid-cols-1 lg:grid-cols-[2fr_1fr]` 등)로 좌측 파이프라인 영역과 우측 히스토리 패널을 분리, 각 `StageCard` 내부 텍스트 영역은 `overflow-y-auto max-h-*`로 개별 스크롤 가능하게 하여 스트리밍 중에도 이전 내용 확인 가능하도록 구현.

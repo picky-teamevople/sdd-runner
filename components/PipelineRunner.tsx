@@ -144,7 +144,7 @@ export default function PipelineRunner() {
         throw new Error("파이프라인 요청에 실패했습니다.");
       }
 
-      await parseSSEStream(response.body, handleSSEEvent);
+      await parseSSEStream<SSEEvent>(response.body, handleSSEEvent);
     } catch (error) {
       if (!failedStage) {
         failedStage = activeStage;

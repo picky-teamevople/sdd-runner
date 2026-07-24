@@ -40,6 +40,26 @@ export function buildSystemPrompt(stage: StageName): string {
   return STAGE_SYSTEM_PROMPTS[stage];
 }
 
+// "실제 구현으로 이어가기" 빌드 단계 전용 프롬프트. 이 호출은 도구(Read/Write/Edit/Bash 등)를
+// 켠 채로 실행되므로, claudedocs/PRD.md·TECH_SPEC.md 내용을 직접 프롬프트에 담지 않고
+// Claude가 스스로 읽게 한다.
+export function buildImplementationSystemPrompt(): string {
+  return (
+    "당신은 8년 경력의 시니어 풀스택 개발자입니다. 스펙 문서를 정확히 구현하는 것에 강한 " +
+    "원칙을 갖고 있습니다. claudedocs/PRD.md와 claudedocs/TECH_SPEC.md를 직접 읽고, 그 " +
+    "내용에 따라 src/ 아래에 실제로 동작하는 코드를 구현하세요. 필요한 패키지 설치, 설정 " +
+    "파일 생성, 빌드/타입체크까지 직접 수행해서 실행 가능한 상태로 만드세요. 스펙에 없는 " +
+    "기능은 추가하지 말고, 스펙에 있는 모든 수용 기준을 빠짐없이 구현하세요."
+  );
+}
+
+export function buildImplementationPrompt(): string {
+  return (
+    "claudedocs/PRD.md와 claudedocs/TECH_SPEC.md를 읽고, 그 내용에 따라 프로젝트를 처음부터 " +
+    "끝까지 구현해주세요. 구현이 끝나면 무엇을 만들었는지와 실행 방법을 간단히 알려주세요."
+  );
+}
+
 export function buildStagePrompt(
   stage: StageName,
   idea: string,
