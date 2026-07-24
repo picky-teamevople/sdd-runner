@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import IdeaInputForm from "@/components/IdeaInputForm";
 import StageCard from "@/components/StageCard";
 import HistoryList from "@/components/HistoryList";
+import ScaffoldButton from "@/components/ScaffoldButton";
 import { STAGE_ORDER, STAGE_LABELS } from "@/lib/prompts";
 import { parseSSEStream } from "@/lib/sse-client";
 import { getHistory, saveRun, deleteRun } from "@/lib/history";
@@ -191,6 +192,19 @@ export default function PipelineRunner() {
     ? history.find((run) => run.id === viewingRunId) ?? null
     : null;
 
+  const activeIdea = viewingRun ? viewingRun.idea : idea;
+  const activeStages: Record<StageName, string> = viewingRun
+    ? viewingRun.stages
+    : {
+        plan: pipelineState.plan.text,
+        design: pipelineState.design.text,
+        build: pipelineState.build.text,
+        review: pipelineState.review.text,
+      };
+  const canScaffold = Boolean(
+    activeStages.plan.trim() && activeStages.design.trim()
+  );
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[2fr_1fr]">
       <div className="flex flex-col gap-4">
@@ -244,6 +258,12 @@ export default function PipelineRunner() {
             );
           })}
         </div>
+
+        <ScaffoldButton
+          idea={activeIdea}
+          stages={activeStages}
+          disabled={!canScaffold}
+        />
       </div>
 
       <aside className="flex flex-col gap-3">

@@ -36,19 +36,23 @@ app/
 ├── page.tsx                    # 메인 페이지 (PipelineRunner 렌더링)
 ├── globals.css                 # Tailwind 지시문 + 전역 스타일
 └── api/
-    └── pipeline/
-        └── route.ts            # POST 핸들러 - 4단계 SSE 스트리밍
+    ├── pipeline/
+    │   └── route.ts            # POST 핸들러 - 4단계 SSE 스트리밍
+    └── scaffold/
+        └── route.ts            # POST 핸들러 - Plan/Design 산출물로 구현용 프로젝트 폴더 생성
 
 components/
 ├── PipelineRunner.tsx           # 최상위 클라이언트 컴포넌트 (오케스트레이션)
 ├── IdeaInputForm.tsx            # 아이디어 입력 + 유효성 검사 + 제출
 ├── StageCard.tsx                # 단계별 상태/텍스트/복사/다운로드 UI
-└── HistoryList.tsx              # 히스토리 목록 + 선택 + 삭제
+├── HistoryList.tsx              # 히스토리 목록 + 선택 + 삭제
+└── ScaffoldButton.tsx           # "구현용 폴더 생성" 버튼 + 결과 경로/안내 표시
 
 lib/
 ├── prompts.ts                   # 단계별 시스템/유저 프롬프트 생성 + 단계 순서/라벨 상수
 ├── claude-cli.ts                # Claude Code CLI subprocess 실행 + stream-json 파싱
 ├── save-run.ts                  # 서버 디스크(runs/) 자동 백업 (성공/실패 무관)
+├── scaffold-project.ts          # Plan/Design → claudedocs/ 갖춘 구현용 프로젝트 폴더 생성
 ├── sse-server.ts                # 서버측 SSE 이벤트 인코딩 유틸
 ├── sse-client.ts                # 클라이언트측 SSE 스트림 파서
 ├── history.ts                   # localStorage 기반 히스토리 CRUD
@@ -354,11 +358,56 @@ function handleReturnToLive(): void;
 
 ---
 
+### 기능 4: 실제 구현으로 이어가기 (구현용 프로젝트 폴더 생성) → 구현 명세
+
+> 사용자 요청: "Plan/Design 산출물을 다운로드해서 직접 폴더 만들고 SDD 플로우를 또 돌려야 하는" 수동 핸드오프를 줄여달라는 요청에 따라 추가. 단, 실제 코드 작성/실행은 이 도구가 자동으로 하지 않고(PRD 4장 비즈니스 제약), 사람이 생성된 폴더에서 직접 Claude Code로 각 단계를 승인하며 진행한다(반자동).
+
+**파일**: `lib/scaffold-project.ts`
+
+```typescript
+export interface ScaffoldProjectParams {
+  idea: string;
+  stages: Record<StageName, string>; // build/review는 없어도 되지만 plan/design은 필수(호출부에서 검증)
+}
+
+export function scaffoldProjectFromRun(params: ScaffoldProjectParams): Promise<string>; // 생성된 프로젝트 절대경로 반환
+```
+동작: `projects/<ISO타임스탬프>-<아이디어 슬러그(최대 40자)>-<랜덤8자>/` 아래에 `claudedocs/PRD.md`(=plan), `claudedocs/TECH_SPEC.md`(=design), 있으면 `claudedocs/BUILD_NOTES.md`(=build)/`claudedocs/REVIEW_NOTES.md`(=review), 빈 `src/`를 생성하고, 이 프로젝트 루트의 `.claude/`(agents/commands/skills)를 그대로 복사한다 — 그래야 사용자가 그 폴더에서 Claude Code를 열었을 때 `/sdd-build` 등 커스텀 슬래시 커맨드가 바로 인식된다. `runs/`와 동일하게 타임스탬프+슬러그+랜덤suffix로 충돌을 방지하며, `projects/`는 생성 데이터이므로 `.gitignore`에 포함된다.
+
+**파일**: `app/api/scaffold/route.ts`
+```typescript
+export async function POST(request: Request): Promise<Response>;
+// { idea: string, stages: Record<StageName, string> } 파싱, idea/plan/design 중 하나라도
+// 비어있으면 400. 성공 시 200 { path: string }, 실패 시 500 { error: string }.
+```
+
+**파일**: `components/ScaffoldButton.tsx`
+```typescript
+export interface ScaffoldButtonProps {
+  idea: string;
+  stages: Record<StageName, string>;
+  disabled: boolean; // plan/design 산출물이 모두 있을 때만 false
+}
+export default function ScaffoldButton(props: ScaffoldButtonProps): JSX.Element;
+// 클릭 시 POST /api/scaffold 호출, 성공하면 반환된 경로 + 다음 행동 안내("이 폴더를 열고
+// claude 실행 후 /sdd-build를 입력하세요") 표시, 실패 시 오류 메시지 표시
+```
+
+`PipelineRunner.tsx`는 진행 중인 실행이든 히스토리에서 다시 연 실행이든 관계없이 `plan`/`design` 텍스트가 둘 다 존재하면 `disabled=false`로 이 버튼을 렌더링한다(`viewingRun`이 있으면 그 `RunRecord.stages`를, 없으면 현재 `pipelineState`의 텍스트를 사용).
+
+**수용 기준 매핑**:
+| PRD 수용 기준 | 구현 방법 |
+|--------------|----------|
+| Plan+Design이 준비된 실행에 대해 버튼 클릭 시 생성된 폴더 경로와 다음 단계 안내가 화면에 표시됨 | `ScaffoldButton`이 `/api/scaffold` 응답의 `path`를 받아 경로 + "claude 실행 후 /sdd-build" 안내 문구를 함께 렌더링 |
+
+---
+
 ## 5. API 명세
 
 | Method | Endpoint | 설명 | Request Body | Response |
 |--------|----------|------|--------------|----------|
 | POST | `/api/pipeline` | 아이디어를 받아 Plan→Design→Build→Review를 순차 실행하며 SSE로 스트리밍 | `{ "idea": string }` | `Content-Type: text/event-stream`, body는 `SSEEvent`를 `data: {json}\n\n` 형태로 연속 전송. 이벤트 순서: `stage-start(plan)` → `stage-chunk(plan)`* → `stage-done(plan)` → `stage-start(design)` → ... → `stage-done(review)`. 오류 시 해당 지점에서 `stage-error`를 마지막으로 전송 후 스트림 종료 |
+| POST | `/api/scaffold` | Plan/Design(+선택적으로 Build/Review) 산출물로 구현용 프로젝트 폴더를 생성 | `{ "idea": string, "stages": { "plan": string, "design": string, "build"?: string, "review"?: string } }` | `200 { "path": string }` 또는 `400/500 { "error": string }` |
 
 요청 본문의 `idea`가 빈 문자열/공백뿐이면 스트림을 열지 않고 `400 { "error": "idea is required" }`를 즉시 반환한다(클라이언트는 이 케이스를 실제로는 프론트 단에서 선차단하므로 방어적 코드로만 존재).
 
@@ -371,7 +420,8 @@ function handleReturnToLive(): void;
 | 기능 1: 자연어 입력 기반 실시간 파이프라인 실행 | `POST /api/pipeline`의 순차 SSE 스트리밍 + `PipelineRunner.startRun`의 이벤트 소비/상태 갱신 | `app/api/pipeline/route.ts`, `components/PipelineRunner.tsx`, `components/IdeaInputForm.tsx`, `lib/sse-client.ts`, `lib/sse-server.ts`, `lib/prompts.ts` | 아이디어 입력 후 실행 시 4개 `StageCard`가 idle→running→done 순으로 좌→우 순차 전환되고, running 중 텍스트가 점진적으로 늘어나는지 확인. 빈 입력 제출 시 안내 메시지 확인. 실행 중 재클릭 시 아무 일도 일어나지 않는지(버튼 disabled) 확인 |
 | 기능 2: 단계별 산출물 확인 및 복사/다운로드 | `StageCard`의 상태별 조건부 렌더링 + `copyToClipboard`/`downloadMarkdown` | `components/StageCard.tsx`, `lib/clipboard.ts`, `lib/download.ts` | done 상태에서만 복사/다운로드 버튼 활성화되는지, 복사 클릭 시 클립보드 값과 화면 텍스트가 일치하는지, 다운로드 파일명에 stage명이 포함되는지, 오류/빈 텍스트 단계에서 "산출물 없음" + 버튼 비활성화 확인 |
 | 기능 3: 세션 내 실행 히스토리 조회 | `saveRun`/`getHistory`/`deleteRun`(localStorage) + `HistoryList` | `lib/history.ts`, `components/HistoryList.tsx`, `components/PipelineRunner.tsx` | 실행 완료 직후 히스토리에 1건 추가되는지, 3회 연속 실행 후 3건 누적되는지, 항목 클릭 시 해당 실행의 4단계 텍스트가 그대로 재표시되는지, 삭제 시 해당 항목만 사라지고 나머지/진행중 실행에 영향 없는지, 초기 상태에서 빈 상태 안내 확인 |
-| 기능 3 부가: 서버 디스크 자동 백업 | `saveRunToDisk`(`finally` 블록에서 항상 호출) | `lib/save-run.ts`, `app/api/pipeline/route.ts` | 실행 후 `runs/<타임스탬프>-<슬러그>/` 아래 4개 `.md` + `run.json`이 생성되는지, 중간 단계에서 오류 발생 시에도 그 시점까지의 산출물이 저장되고 `run.json.failedStage`에 실패 단계가 기록되는지 확인 |
+| 기능 3 부가: 서버 디스크 자동 백업 | `saveRunToDisk`(`finally` 블록에서 항상 호출) | `lib/save-run.ts`, `app/api/pipeline/route.ts` | 실행 후 `runs/<타임스탬프>-<슬러그>-<랜덤>/` 아래 4개 `.md` + `run.json`이 생성되는지, 중간 단계에서 오류 발생 시에도 그 시점까지의 산출물이 저장되고 `run.json.failedStage`에 실패 단계가 기록되는지 확인 |
+| 기능 4: 실제 구현으로 이어가기 | `scaffoldProjectFromRun` + `POST /api/scaffold` + `ScaffoldButton` | `lib/scaffold-project.ts`, `app/api/scaffold/route.ts`, `components/ScaffoldButton.tsx` | 버튼 클릭 시 `projects/` 아래 `claudedocs/PRD.md`(=plan)/`TECH_SPEC.md`(=design)/`src/`/`.claude/`를 갖춘 폴더가 생성되고 경로+안내 문구가 표시되는지, plan/design 중 하나라도 없으면 버튼이 비활성 상태인지 확인 |
 
 ---
 

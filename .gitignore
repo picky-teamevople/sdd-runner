@@ -11,6 +11,9 @@
 # 파이프라인 실행 결과 자동 저장 (lib/save-run.ts) - 생성되는 실행 데이터라 커밋 대상 아님
 /runs
 
+# "실제 구현으로 이어가기" 버튼으로 생성되는 구현용 프로젝트 폴더 (lib/scaffold-project.ts)
+/projects
+
 # env
 .env
 .env.local
